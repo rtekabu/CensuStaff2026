@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>NSO Census Staff Monitoring Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+
+    <style>
+        body { font-family: Arial, sans-serif; background: #f1f5f9; margin: 0; padding: 20px; }
+        h1 { text-align: center; margin-bottom: 10px; color: #1e3a8a; }
+        .period { text-align:center; margin-bottom:15px; font-weight:bold; color:#475569; }
+
+        .kpi-container { display: flex; justify-content: space-between; margin-bottom: 20px; gap: 5px; flex-wrap: wrap; }
+        .kpi { background: white; padding: 15px; flex: 1 1 23%; border-radius: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); text-align: center; }
+        .kpi h2 { margin: 8px 0 0; font-size: 22px; }
+
+        .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px; }
+        .chart-box { background: white; padding: 15px; border-radius: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); overflow-x: auto; }
+
+        canvas { width: 100% !important; }
+
+        table { width: 100%; margin-top: 20px; border-collapse: collapse; background: white; }
+        th, td { padding: 10px; border: 1px solid #ddd; text-align: center; }
+        th { background: #1e3a8a; color: white; }
+    </style>
+</head>
+<body>
+
+<h1>NSO Census Staff Monitoring Dashboard</h1>
+<div class="period" id="attendancePeriod"></div>
+
+<input type="file" id="excelFile" accept=".xlsx" />
+
+<div class="kpi-container">
+    <div class="kpi"><p>Total Staff</p><h2 id="totalStaff">0</h2></div>
+    <div class="kpi"><p>Average Attendance %</p><h2 id="avgAttendance">0%</h2></div>
+    <div class="kpi"><p>Total Present</p><h2 id="totalPresent">0</h2></div>
+    <div class="kpi"><p>Total Absent</p><h2 id="totalAbsent">0</h2></div>
+</div>
+
+<div class="charts">
+    <div class="chart-box"><canvas id="statusDistribution" height="300"></canvas></div>
+    <div class="chart-box"><canvas id="staffPerformance" height="550"></canvas></div>
+</div>
+
+<h2>Staff Performance Table</h2>
+<table id="staffPerformanceTable"></table>
+
+<script>
+document.getElementById("excelFile").addEventListener("change", function(e) {
+
+    const file = e.target.files[0];
+    const reader = new FileReader();
+
+    reader.onload = function(e) {
+
+        const data = new Uint8Array(e.target.result);
+        const workbook = XLSX.read(data, {type: 'array'});
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        const dataset = XLSX.utils.sheet_to_json(sheet);
+
+        if(dataset.length === 0) return;
+
+        // ----- FIXED DATE RANGE -----
+        const startDate = new Date("2026-02-02");
+        const endDate = new Date("2026-04-30");
+
+        function countWorkingDays(start, end) {
+            let count = 0;
+            let current = new Date(start);
+            while (current <= end) {
+                const day = current.getDay();
+                if (day !== 0 && day !== 6) count++;
+                current.setDate(current.getDate() + 1);
+            }
+            return count;
+        }
+
+        const totalWorkingDays = countWorkingDays(startDate, endDate);
+
+        document.getElementById("attendancePeriod").innerText =
+            "Attendance Period: 02 February 2026 - 30 April 2026 | Total Working Days: " 
+            + totalWorkingDays;
+
+        const statusCounts = { Present:0, Late:0, "Half-Day":0, Travel:0, absent:0 };
+        const staffStats = {};
+
+        dataset.forEach(record => {
+
+            let status = record["Status"];
+            if (!status) return;
+
+            if (status.toLowerCase() === "absent") status = "absent";
+
+            if (!staffStats[record["Names"]]) {
+                staffStats[record["Names"]] = { Present:0, Late:0, "Half-Day":0, Travel:0, absent:0 };
+            }
+
+            if (staffStats[record["Names"]][status] !== undefined) {
+                staffStats[record["Names"]][status]++;
+            }
+
+            if (statusCounts[status] !== undefined) {
+                statusCounts[status]++;
+            }
+        });
+
+        const staffNames = Object.keys(staffStats);
+        const totalStaff = staffNames.length;
+
+        const totalPresent = statusCounts.Present + statusCounts.Late + statusCounts["Half-Day"] + statusCounts.Travel;
+        const totalAbsent = statusCounts.absent;
+
+        const avgAttendance = Math.round(
+            (totalPresent / (totalStaff * totalWorkingDays)) * 100
+        );
+
+        document.getElementById("totalStaff").innerText = totalStaff;
+        document.getElementById("totalPresent").innerText = totalPresent;
+        document.getElementById("totalAbsent").innerText = totalAbsent;
+        document.getElementById("avgAttendance").innerText = avgAttendance + "%";
+
+        // ----- STATUS DISTRIBUTION -----
+        new Chart(document.getElementById("statusDistribution"), {
+            type: 'doughnut',
+            data: {
+                labels: Object.keys(statusCounts),
+                datasets: [{
+                    data: Object.values(statusCounts),
+                    backgroundColor: ["#16a34a","#f59e0b","#60a5fa","#f97316","#dc2626"]
+                }]
+            },
+            options: { plugins: { title: { display: true, text: "Status Distribution" } } }
+        });
+
+        // ----- STACKED PERFORMANCE -----
+        const statuses = ["Present","Late","Half-Day","Travel","absent"];
+        const colors = {
+            "Present":"#16a34a",
+            "Late":"#f59e0b",
+            "Half-Day":"#60a5fa",
+            "Travel":"#f97316",
+            "absent":"#dc2626"
+        };
+
+        const datasetsChart = statuses.map(status => ({
+            label: status,
+            data: staffNames.map(name => staffStats[name][status] || 0),
+            backgroundColor: colors[status]
+        }));
+
+        datasetsChart.push({
+            label: "Leaves Remaining",
+            data: staffNames.map(name => Math.max(10 - staffStats[name]["absent"], 0)),
+            backgroundColor: "#9ca3af"
+        });
+
+        new Chart(document.getElementById("staffPerformance"), {
+            type: 'bar',
+            data: { labels: staffNames, datasets: datasetsChart },
+            options: {
+                responsive: true,
+                plugins: { title: { display: true, text: "Staff Performance (Feb–Apr 2026)" } },
+                scales: {
+                    x: { stacked: true, ticks: { autoSkip: false, maxRotation: 90, minRotation: 45 } },
+                    y: { stacked: true, beginAtZero: true }
+                }
+            }
+        });
+
+        // ----- TABLE -----
+        const table = document.getElementById("staffPerformanceTable");
+        table.innerHTML = `
+            <tr>
+                <th>Name</th>
+                <th>Present</th>
+                <th>Late</th>
+                <th>Half-Day</th>
+                <th>Travel</th>
+                <th>Absent</th>
+                <th>Leaves Remaining</th>
+                <th>Attendance %</th>
+            </tr>
+        `;
+
+        staffNames.forEach(name => {
+            const stats = staffStats[name];
+            const totalWorked = stats.Present + stats.Late + stats["Half-Day"] + stats.Travel;
+            const attendancePercent = Math.round((totalWorked / totalWorkingDays) * 100);
+
+            const row = document.createElement("tr");
+            row.innerHTML = `
+                <td>${name}</td>
+                <td>${stats.Present}</td>
+                <td>${stats.Late}</td>
+                <td>${stats["Half-Day"]}</td>
+                <td>${stats.Travel}</td>
+                <td>${stats.absent}</td>
+                <td>${Math.max(10 - stats.absent, 0)}</td>
+                <td>${attendancePercent}%</td>
+            `;
+            table.appendChild(row);
+        });
+
+    };
+
+    reader.readAsArrayBuffer(file);
+});
+</script>
+
+</body>
+</html>
